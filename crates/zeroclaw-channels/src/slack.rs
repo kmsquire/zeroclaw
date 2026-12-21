@@ -201,6 +201,9 @@ pub struct SlackChannel {
     thread_context_max_messages_resolver: Arc<dyn Fn() -> usize + Send + Sync>,
     /// Use the newer `markdown` block type (richer formatting, 12k char limit).
     use_markdown_blocks: bool,
+    /// This channel's link-preview choice, from `SlackConfig::unfurl_links`
+    /// and `unfurl_media`. A message's own choice wins field by field.
+    link_unfurl: zeroclaw_api::channel::LinkUnfurl,
     /// Accept `subtype = "bot_message"` posts from other Slack apps.
     /// Off by default; see `SlackConfig::allow_bot_messages`.
     allow_bot_messages: bool,
@@ -487,6 +490,7 @@ impl SlackChannel {
                 zeroclaw_config::schema::DEFAULT_SLACK_THREAD_CONTEXT_MAX_MESSAGES
             }),
             use_markdown_blocks: false,
+            link_unfurl: zeroclaw_api::channel::LinkUnfurl::default(),
             allow_bot_messages: false,
             proxy_url: None,
             #[cfg(test)]
@@ -577,6 +581,25 @@ impl SlackChannel {
     pub fn with_markdown_blocks(mut self, enabled: bool) -> Self {
         self.use_markdown_blocks = enabled;
         self
+    }
+
+    /// Set this channel's link-preview choice, as `SlackConfig::unfurl_links`
+    /// and `unfurl_media` hold it. `None` leaves Slack's default.
+    pub fn with_link_unfurl(mut self, links: Option<bool>, media: Option<bool>) -> Self {
+        self.link_unfurl = zeroclaw_api::channel::LinkUnfurl { links, media };
+        self
+    }
+
+    /// The preview choice for one message: its own choice for each field it
+    /// sets, else this channel's.
+    fn link_unfurl_for(
+        &self,
+        message: zeroclaw_api::channel::LinkUnfurl,
+    ) -> zeroclaw_api::channel::LinkUnfurl {
+        zeroclaw_api::channel::LinkUnfurl {
+            links: message.links.or(self.link_unfurl.links),
+            media: message.media.or(self.link_unfurl.media),
+        }
     }
 
     /// Accept `subtype = "bot_message"` posts from other Slack apps (for
@@ -727,6 +750,10 @@ impl SlackChannel {
         if let Some(ts) = draft_turn.thread_ts {
             body["thread_ts"] = serde_json::json!(ts);
         }
+        // `chat.update` takes no preview flags, so the channel's choice can
+        // only go on the draft's first post. Slack's docs don't say whether it
+        // holds for links a later edit adds.
+        apply_unfurl(&mut body, self.link_unfurl);
 
         let resp = self
             .http_client()
@@ -5177,13 +5204,15 @@ fn apply_unfurl(body: &mut serde_json::Value, unfurl: zeroclaw_api::channel::Lin
 /// Socket Mode builds its own Block Kit card rather than going through
 /// [`crate::util::build_yesno_approval_prompt`], so the position line has to be
 /// threaded into both surfaces the operator can read: the `text` notification
-/// fallback and the `mrkdwn` section.
+/// fallback and the `mrkdwn` section. `unfurl` is the channel's link-preview
+/// choice: the arguments summary can hold links.
 fn build_socket_mode_approval_body(
     recipient: &str,
     token: &str,
     tool_name: &str,
     arguments_summary: &str,
     position: Option<(u32, u32)>,
+    unfurl: zeroclaw_api::channel::LinkUnfurl,
 ) -> serde_json::Value {
     let heading = i18n::get_required_cli_string("channel-approval-heading-shout");
     let tool_label = i18n::get_required_cli_string("channel-approval-tool-label");
@@ -5193,7 +5222,7 @@ fn build_socket_mode_approval_body(
     let btn_always = i18n::get_required_cli_string("channel-approval-btn-always");
     // Two pending cards from one turn are otherwise identical until tapped.
     let position_line = crate::util::approval_position_line(position);
-    serde_json::json!({
+    let mut body = serde_json::json!({
         "channel": recipient,
         "text": format!("{heading} [{token}]\n{position_line}{tool_label}: {tool_name}\n{args_label}: {arguments_summary}"),
         "blocks": [{
@@ -5210,7 +5239,9 @@ fn build_socket_mode_approval_body(
                 { "type": "button", "text": { "type": "plain_text", "text": btn_always }, "action_id": format!("approval_{token}_always") },
             ]
         }]
-    })
+    });
+    apply_unfurl(&mut body, unfurl);
+    body
 }
 
 const SLACK_TRUNCATION_INDICATOR: &str = "\n\n...[message truncated]";
@@ -5386,7 +5417,7 @@ impl Channel for SlackChannel {
             }
             body
         };
-        apply_unfurl(&mut body, message.unfurl);
+        apply_unfurl(&mut body, self.link_unfurl_for(message.unfurl));
 
         let resp = self
             .http_client()
@@ -6281,6 +6312,7 @@ impl Channel for SlackChannel {
                 &request.tool_name,
                 &request.arguments_summary,
                 request.position_counter(),
+                self.link_unfurl,
             );
             self.http_client()
                 .post("https://slack.com/api/chat.postMessage")
@@ -7559,6 +7591,16 @@ mod tests {
 
     /// Send `msg` through a mock Slack and return the `chat.postMessage` body.
     async fn posted_message_body(msg: &SendMessage) -> serde_json::Value {
+        posted_message_body_with_channel_unfurl(None, None, msg).await
+    }
+
+    /// As [`posted_message_body`], from a channel whose `unfurl_links` and
+    /// `unfurl_media` are `links` and `media`.
+    async fn posted_message_body_with_channel_unfurl(
+        links: Option<bool>,
+        media: Option<bool>,
+        msg: &SendMessage,
+    ) -> serde_json::Value {
         use wiremock::matchers::{method, path};
         use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -7574,7 +7616,7 @@ mod tests {
             .mount(&server)
             .await;
 
-        let ch = test_slack_channel(&server, tmp.path());
+        let ch = test_slack_channel(&server, tmp.path()).with_link_unfurl(links, media);
         SlackChannel::send(&ch, msg).await.unwrap();
 
         let requests = server.received_requests().await.unwrap();
@@ -7617,6 +7659,70 @@ mod tests {
         assert_eq!(body["text"], "See https://example.com/page");
         assert!(body.get("unfurl_links").is_none(), "body: {body}");
         assert!(body.get("unfurl_media").is_none(), "body: {body}");
+    }
+
+    #[tokio::test]
+    async fn send_applies_the_channel_unfurl_to_a_message_that_sets_none() {
+        let msg = SendMessage::new("See https://example.com/page", "C123");
+
+        let body = posted_message_body_with_channel_unfurl(Some(false), Some(false), &msg).await;
+
+        assert_eq!(body["unfurl_links"], serde_json::Value::Bool(false));
+        assert_eq!(body["unfurl_media"], serde_json::Value::Bool(false));
+    }
+
+    #[tokio::test]
+    async fn send_prefers_the_message_unfurl_over_the_channel_field_by_field() {
+        let msg = SendMessage::new("See https://example.com/page", "C123").with_unfurl(
+            zeroclaw_api::channel::LinkUnfurl {
+                links: Some(true),
+                media: None,
+            },
+        );
+
+        let body = posted_message_body_with_channel_unfurl(Some(false), Some(false), &msg).await;
+
+        assert_eq!(body["unfurl_links"], serde_json::Value::Bool(true));
+        assert_eq!(body["unfurl_media"], serde_json::Value::Bool(false));
+    }
+
+    #[tokio::test]
+    async fn the_first_draft_post_carries_the_channel_unfurl() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        let tmp = tempfile::tempdir().unwrap();
+        Mock::given(method("POST"))
+            .and(path("/chat.postMessage"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "ok": true,
+                "ts": "1710000000.000100",
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let ch = test_slack_channel(&server, tmp.path())
+            .with_streaming(true, 1)
+            .with_link_unfurl(Some(false), Some(false));
+        let draft_id = ch
+            .send_draft(&SendMessage::new("...", "D123"))
+            .await
+            .unwrap()
+            .expect("streaming Slack returns a draft id");
+        ch.update_draft("D123", &draft_id, "See https://example.com/page")
+            .await
+            .unwrap();
+
+        let requests = server.received_requests().await.unwrap();
+        let post = requests
+            .iter()
+            .find(|request| request.url.path() == "/chat.postMessage")
+            .expect("the first update should materialize the draft");
+        let body: serde_json::Value = serde_json::from_slice(&post.body).unwrap();
+        assert_eq!(body["unfurl_links"], serde_json::Value::Bool(false));
+        assert_eq!(body["unfurl_media"], serde_json::Value::Bool(false));
     }
 
     #[tokio::test]
@@ -10260,6 +10366,7 @@ mod tests {
             "shell",
             "ls -la",
             Some((2, 3)),
+            zeroclaw_api::channel::LinkUnfurl::default(),
         );
         let expected = crate::util::approval_position_line(Some((2, 3)));
         assert!(!expected.is_empty(), "helper should render a 2-of-3 line");
@@ -10287,13 +10394,48 @@ mod tests {
             "shell",
             "ls -la",
             Some((1, 1)),
+            zeroclaw_api::channel::LinkUnfurl::default(),
         );
-        let none =
-            super::build_socket_mode_approval_body("C123", "ab12cd", "shell", "ls -la", None);
+        let none = super::build_socket_mode_approval_body(
+            "C123",
+            "ab12cd",
+            "shell",
+            "ls -la",
+            None,
+            zeroclaw_api::channel::LinkUnfurl::default(),
+        );
         assert_eq!(
             single, none,
             "a one-call batch renders exactly as an unpositioned card"
         );
+    }
+
+    #[test]
+    fn socket_mode_approval_card_carries_the_channel_unfurl() {
+        let body = super::build_socket_mode_approval_body(
+            "C123",
+            "ab12cd",
+            "web_fetch",
+            "https://example.com/page",
+            None,
+            zeroclaw_api::channel::LinkUnfurl {
+                links: Some(false),
+                media: Some(false),
+            },
+        );
+        assert_eq!(body["unfurl_links"], serde_json::Value::Bool(false));
+        assert_eq!(body["unfurl_media"], serde_json::Value::Bool(false));
+
+        let unset = super::build_socket_mode_approval_body(
+            "C123",
+            "ab12cd",
+            "web_fetch",
+            "https://example.com/page",
+            None,
+            zeroclaw_api::channel::LinkUnfurl::default(),
+        );
+        assert!(unset.get("unfurl_links").is_none(), "body: {unset}");
+        assert!(unset.get("unfurl_media").is_none(), "body: {unset}");
     }
 
     #[test]

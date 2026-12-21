@@ -17701,6 +17701,21 @@ pub struct SlackConfig {
     #[tab(Advanced)]
     #[serde(default)]
     pub use_markdown_blocks: bool,
+    /// Whether Slack previews web pages linked in this channel's messages,
+    /// sent as `chat.postMessage`'s `unfurl_links`. Set this and
+    /// `unfurl_media` to `false` to turn previews off. Unset leaves Slack's
+    /// default. A message's own choice, such as a cron job's
+    /// `delivery.unfurl_links`, wins over this.
+    #[tab(Behavior)]
+    #[serde(default)]
+    pub unfurl_links: Option<bool>,
+    /// Whether Slack previews media linked in this channel's messages, sent
+    /// as `chat.postMessage`'s `unfurl_media`. Unset leaves Slack's default.
+    /// A message's own choice, such as a cron job's `delivery.unfurl_media`,
+    /// wins over this.
+    #[tab(Behavior)]
+    #[serde(default)]
+    pub unfurl_media: Option<bool>,
     /// Accept messages posted by other Slack apps and bots
     /// (`subtype = "bot_message"`), such as Workflow Builder steps.
     ///
@@ -38920,6 +38935,18 @@ automation_enabled = true
         let parsed: SlackConfig =
             toml::from_str("enabled = true\nbot_token = \"xoxb-from-toml\"\n").unwrap();
         assert_eq!(parsed.bot_token.as_deref(), Some("xoxb-from-toml"));
+    }
+
+    #[test]
+    async fn slack_config_reads_unfurl_fields_and_leaves_them_unset_by_default() {
+        let parsed: SlackConfig =
+            toml::from_str("unfurl_links = false\nunfurl_media = true\n").unwrap();
+        assert_eq!(parsed.unfurl_links, Some(false));
+        assert_eq!(parsed.unfurl_media, Some(true));
+
+        let unset = SlackConfig::default();
+        assert_eq!(unset.unfurl_links, None);
+        assert_eq!(unset.unfurl_media, None);
     }
 
     /// Set (`Some`) or clear (`None`) an env var. Callers must hold

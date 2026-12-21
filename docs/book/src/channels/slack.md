@@ -118,9 +118,23 @@ retry.
 ## Link previews
 
 Slack previews links in messages that apps post, unless the post says
-otherwise. A cron job that delivers to Slack can say otherwise for its own
-messages, with `unfurl_links` and `unfurl_media` on its `delivery` table. They
-become `chat.postMessage`'s fields of the same names:
+otherwise. A Slack channel can say otherwise for its replies, cron deliveries
+and approval cards, with `unfurl_links` and `unfurl_media` on its own table.
+They become `chat.postMessage`'s fields of the same names:
+
+```toml
+[channels.slack.default]
+unfurl_links = false
+unfurl_media = false
+```
+
+With `stream_drafts` on, a reply is posted once and then edited, and
+`chat.update` takes no preview fields. The channel's choice goes on the first
+post; Slack's docs don't say whether it holds for links a later edit adds.
+
+A cron job that delivers to Slack can also choose for its own messages, with
+the same two fields on its `delivery` table. A job's choice wins over the
+channel's, field by field:
 
 ```toml
 # An enabled agent claims this id in its `cron_jobs`, as for any declared job.

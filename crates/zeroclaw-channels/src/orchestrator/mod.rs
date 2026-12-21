@@ -13418,6 +13418,7 @@ fn build_channel_by_id(
                 .with_thread_context_max_messages_resolver(thread_context_max_messages_resolver)
                 .with_workspace_dir(workspace_dir)
                 .with_markdown_blocks(sl.use_markdown_blocks)
+                .with_link_unfurl(sl.unfurl_links, sl.unfurl_media)
                 .with_allow_bot_messages(sl.allow_bot_messages)
                 .with_transcription_manager(
                     config.transcription.clone(),
@@ -15116,6 +15117,7 @@ fn collect_configured_channels_with_authority(
                     .with_strict_mention_in_thread(sl.strict_mention_in_thread)
                     .with_workspace_dir(config.channel_workspace_dir(&format!("slack.{alias}")))
                     .with_markdown_blocks(sl.use_markdown_blocks)
+                    .with_link_unfurl(sl.unfurl_links, sl.unfurl_media)
                     .with_allow_bot_messages(sl.allow_bot_messages)
                     .with_proxy_url(sl.proxy_url.clone())
                     .with_transcription_manager(
@@ -18245,7 +18247,8 @@ pub async fn deliver_announcement(
                 alias,
                 peer_resolver,
             )
-            .with_workspace_dir(config.channel_workspace_dir(channel));
+            .with_workspace_dir(config.channel_workspace_dir(channel))
+            .with_link_unfurl(sl.unfurl_links, sl.unfurl_media);
             zeroclaw_api::channel::Channel::send(&ch, &make_msg(&safe_output)).await?;
         }
         #[cfg(not(feature = "channel-slack"))]
@@ -49799,6 +49802,53 @@ This is an example JSON object for profile settings."#;
             bender,
             std::path::Path::new("/home/u/.zeroclaw/state/matrix/bender")
         );
+    }
+
+    /// Every Slack channel built from config is built in this file, and each
+    /// must carry its `unfurl_links` and `unfurl_media`. This reads only this
+    /// file: a construction added elsewhere needs its own check.
+    #[test]
+    fn every_slack_channel_built_from_config_applies_its_unfurl_setting() {
+        /// The builder chain that starts at `text`'s opening parenthesis: up
+        /// to the `;` or `,` that ends it, or the `)` that closes around it.
+        fn builder_chain(text: &str) -> &str {
+            let mut depth = 0i32;
+            for (i, c) in text.char_indices() {
+                match c {
+                    '(' => depth += 1,
+                    ')' => {
+                        depth -= 1;
+                        if depth < 0 {
+                            return &text[..i];
+                        }
+                    }
+                    ';' | ',' if depth == 0 => return &text[..i],
+                    _ => {}
+                }
+            }
+            text
+        }
+
+        // Joined at compile time, so this test's own text is not a match.
+        let constructor = concat!("SlackChannel", "::new(");
+        let source = include_str!("mod.rs");
+        let chains: Vec<&str> = source
+            .match_indices(constructor)
+            .map(|(start, _)| builder_chain(&source[start + constructor.len() - 1..]))
+            .collect();
+
+        assert!(
+            chains.len() >= 3,
+            "expected build_channel_by_id, collect_configured_channels_with_authority and \
+             deliver_announcement to build Slack channels, found {}",
+            chains.len()
+        );
+        for chain in chains {
+            assert!(
+                chain.contains(".with_link_unfurl(sl.unfurl_links, sl.unfurl_media)"),
+                "a Slack channel is built without its unfurl setting:\nSlackChannel::new{chain}"
+            );
+        }
     }
 
     #[test]
