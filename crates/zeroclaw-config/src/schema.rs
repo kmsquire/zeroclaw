@@ -17819,15 +17819,15 @@ pub struct DeliveryConfigDecl {
     pub best_effort: bool,
     /// Slack only: whether Slack previews web pages linked in this job's
     /// messages, sent as `chat.postMessage`'s `unfurl_links`. Set this and
-    /// `unfurl_media` to `false` to turn previews off. Unset leaves Slack's
-    /// default. Other channels ignore it, and validation warns when a job sets
-    /// it for one.
+    /// `unfurl_media` to `false` to turn previews off. Unset falls back to the
+    /// Slack channel's own `unfurl_links`. Other channels ignore it, and
+    /// validation warns when a job sets it for one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unfurl_links: Option<bool>,
     /// Slack only: whether Slack previews media linked in this job's
-    /// messages, sent as `chat.postMessage`'s `unfurl_media`. Unset leaves
-    /// Slack's default. Other channels ignore it, and validation warns when a
-    /// job sets it for one.
+    /// messages, sent as `chat.postMessage`'s `unfurl_media`. Unset falls back
+    /// to the Slack channel's own `unfurl_media`. Other channels ignore it, and
+    /// validation warns when a job sets it for one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unfurl_media: Option<bool>,
 }
@@ -19849,6 +19849,21 @@ pub struct SlackConfig {
     #[tab(Advanced)]
     #[serde(default)]
     pub use_markdown_blocks: bool,
+    /// Whether Slack previews web pages linked in this channel's messages,
+    /// sent as `chat.postMessage`'s `unfurl_links`. Set this and
+    /// `unfurl_media` to `false` to turn previews off. Unset leaves Slack's
+    /// default. A message's own choice, such as a cron job's
+    /// `delivery.unfurl_links`, wins over this.
+    #[tab(Advanced)]
+    #[serde(default)]
+    pub unfurl_links: Option<bool>,
+    /// Whether Slack previews media linked in this channel's messages, sent as
+    /// `chat.postMessage`'s `unfurl_media`. Unset leaves Slack's default. A
+    /// message's own choice, such as a cron job's `delivery.unfurl_media`, wins
+    /// over this.
+    #[tab(Advanced)]
+    #[serde(default)]
+    pub unfurl_media: Option<bool>,
     /// Accept messages posted by other Slack apps and bots
     /// (`subtype = "bot_message"`), such as Workflow Builder steps.
     ///
@@ -43707,6 +43722,18 @@ bot_token = "xoxb-tok"
 "#;
         let parsed: SlackConfig = toml::from_str(toml_str).unwrap();
         assert!(parsed.channel_ids.is_empty());
+    }
+
+    #[test]
+    async fn slack_config_reads_unfurl_fields_and_leaves_them_unset_by_default() {
+        let parsed: SlackConfig =
+            toml::from_str("unfurl_links = false\nunfurl_media = true\n").unwrap();
+        assert_eq!(parsed.unfurl_links, Some(false));
+        assert_eq!(parsed.unfurl_media, Some(true));
+
+        let unset: SlackConfig = toml::from_str("").unwrap();
+        assert_eq!(unset.unfurl_links, None);
+        assert_eq!(unset.unfurl_media, None);
     }
 
     #[test]

@@ -520,8 +520,8 @@ pub struct SendMessage {
 /// Whether the platform should generate link and media previews for one
 /// outbound message, mirroring Slack's `unfurl_links` and `unfurl_media`.
 ///
-/// `None` leaves the platform's own default in place, so a channel sends
-/// nothing for an unset field.
+/// `None` makes no choice, which leaves the channel's own setting, if it has
+/// one, or else the platform's default in place.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct LinkUnfurl {
     /// Previews of linked web pages.

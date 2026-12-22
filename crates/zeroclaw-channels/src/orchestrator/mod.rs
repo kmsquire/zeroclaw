@@ -15391,6 +15391,34 @@ fn slack_stream_reasoning_resolver(
     })
 }
 
+#[cfg(feature = "channel-slack")]
+fn slack_link_unfurl(
+    slack: &zeroclaw_config::schema::SlackConfig,
+) -> zeroclaw_api::channel::LinkUnfurl {
+    zeroclaw_api::channel::LinkUnfurl {
+        links: slack.unfurl_links,
+        media: slack.unfurl_media,
+    }
+}
+
+#[cfg(feature = "channel-slack")]
+fn slack_link_unfurl_resolver(
+    config_arc: &zeroclaw_config::live::LiveConfigHandle,
+    alias: &str,
+) -> Arc<dyn Fn() -> zeroclaw_api::channel::LinkUnfurl + Send + Sync> {
+    let cfg_arc = config_arc.clone();
+    let alias = alias.to_string();
+    Arc::new(move || {
+        cfg_arc
+            .read()
+            .channels
+            .slack
+            .get(&alias)
+            .map(slack_link_unfurl)
+            .unwrap_or_default()
+    })
+}
+
 /// Returned by [`build_channel_by_id`] when no arm claims `channel_id`.
 ///
 /// One-off callers match on this sentinel instead of the error text so the
@@ -15621,6 +15649,7 @@ fn build_channel_by_id(
                 .with_thread_context_max_messages_resolver(thread_context_max_messages_resolver)
                 .with_workspace_dir(workspace_dir)
                 .with_markdown_blocks(sl.use_markdown_blocks)
+                .with_link_unfurl_resolver(slack_link_unfurl_resolver(config_arc, &alias))
                 .with_allow_bot_messages(sl.allow_bot_messages)
                 .with_transcription_manager(
                     config.transcription.clone(),
@@ -17398,6 +17427,7 @@ fn collect_configured_channels_with_authority(
                     .with_strict_mention_in_thread(sl.strict_mention_in_thread)
                     .with_workspace_dir(config.channel_workspace_dir(&format!("slack.{alias}")))
                     .with_markdown_blocks(sl.use_markdown_blocks)
+                    .with_link_unfurl_resolver(slack_link_unfurl_resolver(config_arc, alias))
                     .with_allow_bot_messages(sl.allow_bot_messages)
                     .with_proxy_url(sl.proxy_url.clone())
                     .with_transcription_manager(
@@ -20670,6 +20700,7 @@ pub async fn deliver_announcement(
                      ZEROCLAW_SLACK_BOT_TOKEN / SLACK_BOT_TOKEN environment variable."
                 )
             })?;
+            let link_unfurl = slack_link_unfurl(sl);
             let ch = SlackChannel::new(
                 bot_token,
                 sl.resolved_app_token(),
@@ -20677,7 +20708,8 @@ pub async fn deliver_announcement(
                 alias,
                 peer_resolver,
             )
-            .with_workspace_dir(config.channel_workspace_dir(channel));
+            .with_workspace_dir(config.channel_workspace_dir(channel))
+            .with_link_unfurl_resolver(Arc::new(move || link_unfurl));
             zeroclaw_api::channel::Channel::send(&ch, &make_msg(&safe_output)).await?;
         }
         #[cfg(not(feature = "channel-slack"))]
@@ -59496,6 +59528,25 @@ This is an example JSON object for profile settings."#;
         );
     }
 
+    /// A Slack channel built without its link-preview setting ignores it
+    /// silently, so every construction in this file must pass it on.
+    #[test]
+    fn every_slack_channel_built_from_config_applies_its_unfurl_setting() {
+        // Joined at compile time, so this test's own text is not a match.
+        let constructor = concat!("SlackChannel", "::new(");
+        let setting = concat!(".with_link_unfurl", "_resolver(");
+
+        let mut constructions = include_str!("mod.rs").split(constructor).skip(1).peekable();
+        assert!(constructions.peek().is_some(), "no {constructor} found");
+        for construction in constructions {
+            let builder = construction.split(';').next().unwrap_or_default();
+            assert!(
+                builder.contains(setting),
+                "a Slack channel is built without {setting}:\n{constructor}{builder}"
+            );
+        }
+    }
+
     #[test]
     fn compiled_channel_families_have_listener_registration_or_explicit_runtime_ownership() {
         let source = include_str!("mod.rs");
@@ -63647,6 +63698,47 @@ This is an example JSON object for profile settings."#;
         live.publish(live.next_revision().unwrap(), updated)
             .unwrap();
         assert_eq!(resolver(), StreamReasoningMode::Full);
+    }
+
+    #[cfg(feature = "channel-slack")]
+    #[test]
+    fn slack_link_unfurl_resolver_tracks_live_alias_config() {
+        use zeroclaw_api::channel::LinkUnfurl;
+
+        let mut config = Config::default();
+        config.channels.slack.insert(
+            "default".to_string(),
+            zeroclaw_config::schema::SlackConfig {
+                unfurl_links: Some(false),
+                ..Default::default()
+            },
+        );
+        let live = zeroclaw_config::live::LiveConfig::new(config);
+        let resolver = slack_link_unfurl_resolver(&live.handle(), "default");
+
+        assert_eq!(
+            resolver(),
+            LinkUnfurl {
+                links: Some(false),
+                media: None,
+            }
+        );
+        let mut updated = live.snapshot();
+        updated
+            .channels
+            .slack
+            .get_mut("default")
+            .unwrap()
+            .unfurl_media = Some(true);
+        live.publish(live.next_revision().unwrap(), updated)
+            .unwrap();
+        assert_eq!(
+            resolver(),
+            LinkUnfurl {
+                links: Some(false),
+                media: Some(true),
+            }
+        );
     }
 
     // ── Query classification in channel message processing ─────────

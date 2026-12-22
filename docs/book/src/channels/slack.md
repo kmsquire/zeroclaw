@@ -118,9 +118,18 @@ retry.
 ## Link previews
 
 Slack previews links in messages that apps post, unless the post says
-otherwise. A cron job that delivers to Slack can say otherwise for its own
-messages, with `unfurl_links` and `unfurl_media` on its `delivery` table. They
-become `chat.postMessage`'s fields of the same names:
+otherwise. A Slack channel can say otherwise for everything it posts, with
+`unfurl_links` and `unfurl_media`. They become `chat.postMessage`'s fields of
+the same names:
+
+```toml
+[channels.slack.default]
+unfurl_links = false
+unfurl_media = false
+```
+
+A cron job that delivers to Slack can choose for its own messages, with the same
+two fields on its `delivery` table. A field the job sets wins over the channel's:
 
 ```toml
 # An enabled agent claims this id in its `cron_jobs`, as for any declared job.
@@ -133,9 +142,17 @@ delivery = { mode = "announce", channel = "slack.default", to = "U123", unfurl_l
 
 Set both to `false` to turn previews off. ZeroClaw usually posts message text
 as Block Kit blocks, and Slack suppresses previews in a message with blocks only
-when both fields are `false`. Leave a field out to keep Slack's default. Other
-channels ignore both fields, and config validation warns when a job sets them
-for one.
+when both fields are `false`. Leave a field out of both tables to keep Slack's
+default. Other channels ignore both fields, and config validation warns when a
+job sets them for one.
+
+Two cases to know about:
+
+- With `stream_drafts` on, a reply is posted once and then edited, and Slack's
+  `chat.update` takes no preview fields. The channel's choice goes on the first
+  post. Slack's docs don't say whether it holds for links a later edit adds.
+- The approval prompt for a session prompt change never previews links, whatever
+  the channel says.
 
 ## Messages from other apps
 

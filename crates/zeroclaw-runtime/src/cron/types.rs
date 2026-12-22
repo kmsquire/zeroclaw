@@ -125,11 +125,11 @@ pub struct DeliveryConfig {
     #[serde(default = "default_true")]
     pub best_effort: bool,
     /// Slack `chat.postMessage` `unfurl_links` for this job's messages.
-    /// `None` leaves Slack's default; other channels ignore it.
+    /// `None` leaves it to the Slack channel; other channels ignore it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unfurl_links: Option<bool>,
     /// Slack `chat.postMessage` `unfurl_media` for this job's messages.
-    /// `None` leaves Slack's default; other channels ignore it.
+    /// `None` leaves it to the Slack channel; other channels ignore it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unfurl_media: Option<bool>,
 }
